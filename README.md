@@ -10,11 +10,23 @@ The mobile app uses on-device TFLite when offline. When the operator is online a
 | --- | --- | --- | --- |
 | POST | `/api/v1/ai/analyze-specimen` | Bearer token | Identify a specimen photo |
 | POST | `/api/v1/ai/assist` | Bearer token | Field geology Q&A |
+| GET | `/api/v1/ai/model-status` | Public | Read `isModelActive` |
+| POST | `/api/v1/ai/model-status` | Bearer token | Set `isModelActive` true or false |
 | GET | `/api/v1/ai/neural-model-latest` | Public | TFLite OTA metadata |
 | POST | `/api/v1/ai/publish-model-files` | Bearer token | Publish a new TFLite model |
 | GET | `/health` | Public | Health check |
 
-If `GEMINI_API_KEY` is missing, analyze and assist return `503`. The app then falls back to TFLite.
+The on-device TFLite model is never used for online scans.
+
+- `isModelActive=true`: offline scans use TFLite. Online scans use Gemini + Cloud Vision.
+- `isModelActive=false`: TFLite is not used. Online scans use Cloud Vision only.
+
+```bash
+curl -X POST https://api.otzar.maktechapp.cloud/api/v1/ai/model-status \
+  -H "Authorization: Bearer ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{\"isModelActive\": false}"
+```
 
 ## Environment
 

@@ -214,6 +214,39 @@ async def identify_with_gemini(
     }
 
 
+def identify_from_vision_labels(vision_context: dict[str, Any]) -> dict[str, Any]:
+    ranked: list[tuple[str, float]] = []
+    seen: set[str] = set()
+    for item in vision_context.get("labels") or []:
+        matched = _match_known_label(str(item.get("description") or ""))
+        if not matched or matched in seen:
+            continue
+        seen.add(matched)
+        ranked.append((matched, max(0.0, min(float(item.get("score") or 0), 1.0))))
+
+    if not ranked:
+        return {
+            "mineral_label": "unknown",
+            "confidence": 0.0,
+            "alternatives": [],
+            "description": "Cloud Vision did not match this photo to a known mineral label.",
+            "identification_tips": "Retake the photo in better light, or turn the on-device model back on for offline use.",
+        }
+
+    top_label, top_score = ranked[0]
+    alternatives = [
+        {"label": label, "confidence": score}
+        for label, score in ranked[1:5]
+    ]
+    return {
+        "mineral_label": top_label,
+        "confidence": top_score,
+        "alternatives": alternatives,
+        "description": f"Cloud Vision matched this specimen to {top_label.replace('_', ' ')}.",
+        "identification_tips": "Confirm with streak, hardness, and a fresh surface before logging.",
+    }
+
+
 async def analyze_specimen_image(image_bytes: bytes, mime_type: str) -> dict[str, Any]:
     vision_context = await annotate_with_cloud_vision(image_bytes)
     gemini_result = await identify_with_gemini(image_bytes, mime_type, vision_context)
@@ -222,6 +255,19 @@ async def analyze_specimen_image(image_bytes: bytes, mime_type: str) -> dict[str
         "vision_labels": vision_context.get("labels") or [],
         "ocr_text": vision_context.get("ocr_text") or "",
         "execution_mode": "Gemini + Cloud Vision",
+    }
+
+
+async def analyze_specimen_with_cloud_vision(image_bytes: bytes) -> dict[str, Any]:
+    if not settings.GOOGLE_CLOUD_VISION_API_KEY.strip():
+        raise CloudAIConfigError("GOOGLE_CLOUD_VISION_API_KEY is not configured on the backend.")
+    vision_context = await annotate_with_cloud_vision(image_bytes)
+    vision_result = identify_from_vision_labels(vision_context)
+    return {
+        **vision_result,
+        "vision_labels": vision_context.get("labels") or [],
+        "ocr_text": vision_context.get("ocr_text") or "",
+        "execution_mode": "Cloud Vision",
     }
 
 

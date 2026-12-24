@@ -6,7 +6,7 @@ from sqlmodel import SQLModel
 
 # Import all models for Alembic autogenerate
 from app.core.config import settings
-from app.models import User, UUIDModel, TimestampModel  # noqa: F401
+from app.models import User, UUIDModel, TimestampModel, SystemSetting  # noqa: F401
 
 config = context.config
 

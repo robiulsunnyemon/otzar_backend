@@ -7,9 +7,13 @@ from app.services.cloudinary_service import upload_model_raw_asset
 from app.core.config import settings
 from app.api.v1.endpoints.users import get_current_user
 from app.models.user import User
+from sqlmodel.ext.asyncio.session import AsyncSession
+from app.core.database import get_session
+from app.services.model_runtime_service import get_is_model_active, set_is_model_active
 from app.services.cloud_ai_service import (
     CloudAIConfigError,
     analyze_specimen_image,
+    analyze_specimen_with_cloud_vision,
     answer_field_question,
 )
 
@@ -57,10 +61,55 @@ def _auto_increment_version(current_ver: str) -> str:
     summary="Get Latest Active Neural Model Version & Download URLs",
     description="Returns current active AI edge model metadata for Over-The-Air (OTA) background sync.",
 )
-async def get_latest_neural_model():
+async def get_latest_neural_model(session: AsyncSession = Depends(get_session)):
+    data = dict(_CURRENT_MODEL_INFO)
+    data["isModelActive"] = await get_is_model_active(session)
     return {
         "status": "success",
-        "data": _CURRENT_MODEL_INFO,
+        "data": data,
+    }
+
+
+class ModelStatusRequest(BaseModel):
+    isModelActive: bool = Field(..., description="When false, only Cloud Vision analysis is used.")
+
+
+@router.get(
+    "/model-status",
+    summary="Get on-device model runtime status",
+    description="Returns whether the TFLite model is allowed for offline scans. The model is never used online.",
+)
+async def get_model_status(session: AsyncSession = Depends(get_session)):
+    is_active = await get_is_model_active(session)
+    return {
+        "status": "success",
+        "data": {
+            "isModelActive": is_active,
+            "onlineEngine": "gemini_cloud_vision" if is_active else "cloud_vision",
+            "offlineEngine": "tflite" if is_active else "unavailable",
+        },
+    }
+
+
+@router.post(
+    "/model-status",
+    summary="Enable or disable the on-device model",
+    description="Set isModelActive true or false. False disables the TFLite model. Online scans never use the model.",
+)
+async def update_model_status(
+    payload: ModelStatusRequest,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    is_active = await set_is_model_active(session, payload.isModelActive)
+    logger.info("Operator %s set isModelActive=%s", current_user.id, is_active)
+    return {
+        "status": "success",
+        "data": {
+            "isModelActive": is_active,
+            "onlineEngine": "gemini_cloud_vision" if is_active else "cloud_vision",
+            "offlineEngine": "tflite" if is_active else "unavailable",
+        },
     }
 
 
@@ -178,11 +227,12 @@ class FieldAssistRequest(BaseModel):
 @router.post(
     "/analyze-specimen",
     summary="Analyze a specimen photo with Gemini and Cloud Vision",
-    description="Online-only analysis. API keys stay on the server. The mobile app falls back to on-device TFLite when this endpoint is unavailable.",
+    description="Online-only analysis. The on-device TFLite model is never used for this endpoint.",
 )
 async def analyze_specimen(
     file: UploadFile = File(..., description="Specimen photo"),
     current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
 ):
     content_type = (file.content_type or "").lower()
     if not content_type.startswith("image/"):
@@ -204,8 +254,12 @@ async def analyze_specimen(
         )
 
     mime_type = content_type if content_type in {"image/jpeg", "image/png", "image/webp"} else "image/jpeg"
+    is_model_active = await get_is_model_active(session)
     try:
-        result = await analyze_specimen_image(image_bytes, mime_type)
+        if is_model_active:
+            result = await analyze_specimen_image(image_bytes, mime_type)
+        else:
+            result = await analyze_specimen_with_cloud_vision(image_bytes)
     except CloudAIConfigError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
