@@ -72,5 +72,11 @@ class Settings(BaseSettings):
     CLOUDINARY_API_KEY: str = ""
     CLOUDINARY_API_SECRET: str = ""
 
+    # Online specimen analysis. Keys stay on the server and are never sent to the app.
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GOOGLE_CLOUD_VISION_API_KEY: str = ""
+    AI_MAX_IMAGE_BYTES: int = 4 * 1024 * 1024
+
 
 settings = Settings()

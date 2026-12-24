@@ -1,9 +1,17 @@
 import logging
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Depends
+from pydantic import BaseModel, Field
 from app.services.cloudinary_service import upload_model_raw_asset
 from app.core.config import settings
+from app.api.v1.endpoints.users import get_current_user
+from app.models.user import User
+from app.services.cloud_ai_service import (
+    CloudAIConfigError,
+    analyze_specimen_image,
+    answer_field_question,
+)
 
 logger = logging.getLogger("ai_model_service")
 router = APIRouter(prefix="/ai", tags=["Neural Model & AI Engine"])
@@ -67,12 +75,14 @@ async def publish_model_files(
     minerals_db_file: Optional[UploadFile] = File(None, description="The minerals_db.json geological database file"),
     release_notes: Optional[str] = Form(None, description="What's new in this AI model update"),
     custom_version: Optional[str] = Form(None, description="Optional custom version string (leave empty for automatic increment)"),
+    current_user: User = Depends(get_current_user),
 ):
     """
     1. Auto-increments the model version safely.
     2. Uploads all provided files directly to Cloudinary CDN under otzar_models.
     3. Updates live model state to broadcast to all connected mobile clients.
     """
+    logger.info("Operator %s is publishing a neural model", current_user.id)
     # 1. Compute Safe Auto-Incremented Version
     current_version = _CURRENT_MODEL_INFO.get("version", "v1.0.0")
     new_version = custom_version.strip() if (custom_version and custom_version.strip()) else _auto_increment_version(current_version)
@@ -141,7 +151,9 @@ async def update_model_version(
     labels_url: Optional[str] = Form(None),
     minerals_db_url: Optional[str] = Form(None),
     release_notes: Optional[str] = Form(None),
+    current_user: User = Depends(get_current_user),
 ):
+    logger.info("Operator %s updated neural model metadata", current_user.id)
     if version:
         _CURRENT_MODEL_INFO["version"] = version
     if model_url:
@@ -157,3 +169,79 @@ async def update_model_version(
         "status": "success",
         "data": _CURRENT_MODEL_INFO,
     }
+
+
+class FieldAssistRequest(BaseModel):
+    question: str = Field(..., min_length=2, max_length=1000)
+
+
+@router.post(
+    "/analyze-specimen",
+    summary="Analyze a specimen photo with Gemini and Cloud Vision",
+    description="Online-only analysis. API keys stay on the server. The mobile app falls back to on-device TFLite when this endpoint is unavailable.",
+)
+async def analyze_specimen(
+    file: UploadFile = File(..., description="Specimen photo"),
+    current_user: User = Depends(get_current_user),
+):
+    content_type = (file.content_type or "").lower()
+    if not content_type.startswith("image/"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file must be an image.",
+        )
+
+    image_bytes = await file.read()
+    if not image_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded image is empty.",
+        )
+    if len(image_bytes) > settings.AI_MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Image is too large for online analysis.",
+        )
+
+    mime_type = content_type if content_type in {"image/jpeg", "image/png", "image/webp"} else "image/jpeg"
+    try:
+        result = await analyze_specimen_image(image_bytes, mime_type)
+    except CloudAIConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        logger.warning("Online specimen analysis failed for user %s: %s", current_user.id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Online specimen analysis failed.",
+        ) from exc
+
+    return {"status": "success", "data": result}
+
+
+@router.post(
+    "/assist",
+    summary="Ask the Gemini field assistant",
+    description="Online geology Q&A. The Gemini API key stays on the server.",
+)
+async def assist_field_question(
+    payload: FieldAssistRequest,
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        answer = await answer_field_question(payload.question)
+    except CloudAIConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        logger.warning("Field assistant failed for user %s: %s", current_user.id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Field assistant is unavailable.",
+        ) from exc
+    return {"status": "success", "data": {"answer": answer}}
+
