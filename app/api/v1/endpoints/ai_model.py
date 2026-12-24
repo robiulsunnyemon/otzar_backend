@@ -13,7 +13,6 @@ from app.services.model_runtime_service import get_is_model_active, set_is_model
 from app.services.cloud_ai_service import (
     CloudAIConfigError,
     analyze_specimen_image,
-    analyze_specimen_with_cloud_vision,
     answer_field_question,
 )
 
@@ -85,7 +84,27 @@ async def get_model_status(session: AsyncSession = Depends(get_session)):
         "status": "success",
         "data": {
             "isModelActive": is_active,
-            "onlineEngine": "gemini_cloud_vision" if is_active else "cloud_vision",
+            "onlineEngine": "gemini_cloud_vision",
+            "offlineEngine": "tflite" if is_active else "unavailable",
+        },
+    }
+
+
+@router.get(
+    "/engine-status",
+    summary="Check whether online AI keys are configured",
+    description="Returns whether Gemini and Cloud Vision keys are present. Key values are never returned.",
+)
+async def get_engine_status(session: AsyncSession = Depends(get_session)):
+    is_active = await get_is_model_active(session)
+    return {
+        "status": "success",
+        "data": {
+            "geminiConfigured": bool(settings.GEMINI_API_KEY.strip()),
+            "visionConfigured": bool(settings.GOOGLE_CLOUD_VISION_API_KEY.strip()),
+            "geminiModel": settings.GEMINI_MODEL.strip() or "gemini-2.5-flash",
+            "isModelActive": is_active,
+            "onlineEngine": "gemini_cloud_vision",
             "offlineEngine": "tflite" if is_active else "unavailable",
         },
     }
@@ -94,7 +113,7 @@ async def get_model_status(session: AsyncSession = Depends(get_session)):
 @router.post(
     "/model-status",
     summary="Enable or disable the on-device model",
-    description="Set isModelActive true or false. False disables the TFLite model. Online scans never use the model.",
+    description="Set isModelActive true or false. False disables the TFLite model. Online scans always use Gemini + Cloud Vision.",
 )
 async def update_model_status(
     payload: ModelStatusRequest,
@@ -107,7 +126,7 @@ async def update_model_status(
         "status": "success",
         "data": {
             "isModelActive": is_active,
-            "onlineEngine": "gemini_cloud_vision" if is_active else "cloud_vision",
+            "onlineEngine": "gemini_cloud_vision",
             "offlineEngine": "tflite" if is_active else "unavailable",
         },
     }
@@ -232,7 +251,6 @@ class FieldAssistRequest(BaseModel):
 async def analyze_specimen(
     file: UploadFile = File(..., description="Specimen photo"),
     current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session),
 ):
     content_type = (file.content_type or "").lower()
     if not content_type.startswith("image/"):
@@ -254,12 +272,8 @@ async def analyze_specimen(
         )
 
     mime_type = content_type if content_type in {"image/jpeg", "image/png", "image/webp"} else "image/jpeg"
-    is_model_active = await get_is_model_active(session)
     try:
-        if is_model_active:
-            result = await analyze_specimen_image(image_bytes, mime_type)
-        else:
-            result = await analyze_specimen_with_cloud_vision(image_bytes)
+        result = await analyze_specimen_image(image_bytes, mime_type)
     except CloudAIConfigError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

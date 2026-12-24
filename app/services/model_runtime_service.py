@@ -8,7 +8,7 @@ IS_MODEL_ACTIVE_KEY = "is_model_active"
 async def get_is_model_active(session: AsyncSession) -> bool:
     row = await session.get(SystemSetting, IS_MODEL_ACTIVE_KEY)
     if row is None:
-        return True
+        return False
     return row.value.strip().lower() in {"1", "true", "yes", "on"}
 
 

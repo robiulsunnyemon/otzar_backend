@@ -2,7 +2,7 @@
 
 FastAPI backend for the OTZAR Flutter app.
 
-The mobile app uses on-device TFLite when offline. When the operator is online and signed in, specimen photos are sent to this API. Gemini identifies the mineral. Cloud Vision supplies supporting labels and OCR. API keys stay in server environment variables and are never shipped in the Flutter app.
+Phase 1 identifies specimens online. Cloud Vision supplies labels and OCR. Gemini names the mineral from the photo and that Vision context. The on-device TFLite model stays off until phase 2. API keys stay in server environment variables and are never shipped in the Flutter app.
 
 ## Online analysis
 
@@ -11,15 +11,16 @@ The mobile app uses on-device TFLite when offline. When the operator is online a
 | POST | `/api/v1/ai/analyze-specimen` | Bearer token | Identify a specimen photo |
 | POST | `/api/v1/ai/assist` | Bearer token | Field geology Q&A |
 | GET | `/api/v1/ai/model-status` | Public | Read `isModelActive` |
+| GET | `/api/v1/ai/engine-status` | Public | Check whether Gemini and Vision keys are configured |
 | POST | `/api/v1/ai/model-status` | Bearer token | Set `isModelActive` true or false |
 | GET | `/api/v1/ai/neural-model-latest` | Public | TFLite OTA metadata |
 | POST | `/api/v1/ai/publish-model-files` | Bearer token | Publish a new TFLite model |
 | GET | `/health` | Public | Health check |
 
-The on-device TFLite model is never used for online scans.
+The on-device TFLite model is never used for online scans. Cloud Vision does not name the mineral by itself.
 
-- `isModelActive=true`: offline scans use TFLite. Online scans use Gemini + Cloud Vision.
-- `isModelActive=false`: TFLite is not used. Online scans use Cloud Vision only.
+- Phase 1 default: `isModelActive=false`. Online scans use Gemini + Cloud Vision. Offline scans wait for phase 2.
+- `isModelActive=true`: offline scans may use TFLite. Online scans still use Gemini + Cloud Vision.
 
 ```bash
 curl -X POST https://api.otzar.maktechapp.cloud/api/v1/ai/model-status \
@@ -39,7 +40,7 @@ GOOGLE_CLOUD_VISION_API_KEY=
 AI_MAX_IMAGE_BYTES=4194304
 ```
 
-`GEMINI_API_KEY` is required for online identification. `GOOGLE_CLOUD_VISION_API_KEY` is optional; without it Gemini still runs, with less supporting context.
+Both `GEMINI_API_KEY` and `GOOGLE_CLOUD_VISION_API_KEY` are required for online identification.
 
 ## Local run
 

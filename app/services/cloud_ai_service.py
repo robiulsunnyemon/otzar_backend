@@ -46,10 +46,58 @@ def _match_known_label(value: str) -> Optional[str]:
         return None
     if normalized in MINERAL_LABELS:
         return normalized
+    tokens = set(normalized.split("_"))
     for label in MINERAL_LABELS:
-        if label in normalized or normalized in label:
+        if label in tokens:
+            return label
+        if "_" in label and label in normalized:
             return label
     return None
+
+
+def _gemini_models() -> list[str]:
+    primary = settings.GEMINI_MODEL.strip() or "gemini-2.5-flash"
+    models = [primary]
+    for fallback in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"):
+        if fallback not in models:
+            models.append(fallback)
+    return models
+
+
+def _google_error_message(response: httpx.Response) -> str:
+    try:
+        payload = response.json()
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(error, dict):
+            message = str(error.get("message") or "").strip()
+            if message:
+                return message[:240]
+    except Exception:
+        pass
+    return (response.text or "").strip()[:240]
+
+
+async def _gemini_generate(payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+    api_key = settings.GEMINI_API_KEY.strip()
+    if not api_key:
+        raise CloudAIConfigError("GEMINI_API_KEY is not configured on the backend.")
+
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+    last_error = "Gemini request failed."
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for model in _gemini_models():
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            response = await client.post(url, headers=headers, json=payload)
+            if response.status_code < 400:
+                return response.json()
+            last_error = f"{model} HTTP {response.status_code}: {_google_error_message(response)}"
+            logger.warning("Gemini request failed: %s", last_error)
+            if response.status_code not in {404, 400}:
+                break
+    raise RuntimeError(last_error)
 
 
 def _extract_json_object(text: str) -> dict[str, Any]:
@@ -75,7 +123,7 @@ def _extract_json_object(text: str) -> dict[str, Any]:
 async def annotate_with_cloud_vision(image_bytes: bytes) -> dict[str, Any]:
     api_key = settings.GOOGLE_CLOUD_VISION_API_KEY.strip()
     if not api_key:
-        return {"labels": [], "ocr_text": "", "safe_search": {}}
+        raise CloudAIConfigError("GOOGLE_CLOUD_VISION_API_KEY is not configured on the backend.")
 
     payload = {
         "requests": [
@@ -100,8 +148,9 @@ async def annotate_with_cloud_vision(image_bytes: bytes) -> dict[str, Any]:
             json=payload,
         )
     if response.status_code >= 400:
-        logger.warning("Cloud Vision request failed with status %s", response.status_code)
-        return {"labels": [], "ocr_text": "", "safe_search": {}}
+        detail = _google_error_message(response)
+        logger.warning("Cloud Vision request failed with status %s: %s", response.status_code, detail)
+        raise RuntimeError(f"Cloud Vision HTTP {response.status_code}: {detail}")
 
     body = response.json()
     annotation = (body.get("responses") or [{}])[0]
@@ -140,11 +189,12 @@ async def identify_with_gemini(
     ocr_text = vision_context.get("ocr_text") or "none"
     prompt = (
         "You are a field geology assistant for the OTZAR mineral scanner. "
-        "Identify the rock or mineral in the photo. "
+        "Identify the rock or mineral in the photo from visible crystal habit, color, luster, transparency, and matrix. "
         "Choose mineral_label only from this list: "
         f"{', '.join(MINERAL_LABELS)}. "
-        "If the photo is not a mineral specimen, set mineral_label to unknown and confidence below 0.70. "
-        "Use Cloud Vision only as supporting context, never as the final mineral name. "
+        "If the photo is not a mineral specimen, or the mineral cannot be determined, set mineral_label to unknown and confidence below 0.70. "
+        "Cloud Vision labels are weak supporting context only. "
+        "Do not treat generic Vision labels such as Rock, Crystal, Mineral, Gemstone, Silver, or Gold as the final mineral name. "
         f"Cloud Vision labels: {vision_labels}. "
         f"OCR text: {ocr_text}. "
         "Return JSON with keys: mineral_label, confidence, alternatives, description, identification_tips. "
@@ -169,19 +219,7 @@ async def identify_with_gemini(
             "responseMimeType": "application/json",
         },
     }
-    model = settings.GEMINI_MODEL.strip() or "gemini-2.5-flash"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    headers = {
-        "Content-Type": "application/json",
-        "x-goog-api-key": api_key,
-    }
-    async with httpx.AsyncClient(timeout=40.0) as client:
-        response = await client.post(url, headers=headers, json=payload)
-    if response.status_code >= 400:
-        logger.warning("Gemini request failed with status %s", response.status_code)
-        raise RuntimeError("Gemini analysis failed.")
-
-    body = response.json()
+    body = await _gemini_generate(payload, timeout=40.0)
     candidates = body.get("candidates") or []
     if not candidates:
         raise RuntimeError("Gemini returned no candidates.")
@@ -214,39 +252,6 @@ async def identify_with_gemini(
     }
 
 
-def identify_from_vision_labels(vision_context: dict[str, Any]) -> dict[str, Any]:
-    ranked: list[tuple[str, float]] = []
-    seen: set[str] = set()
-    for item in vision_context.get("labels") or []:
-        matched = _match_known_label(str(item.get("description") or ""))
-        if not matched or matched in seen:
-            continue
-        seen.add(matched)
-        ranked.append((matched, max(0.0, min(float(item.get("score") or 0), 1.0))))
-
-    if not ranked:
-        return {
-            "mineral_label": "unknown",
-            "confidence": 0.0,
-            "alternatives": [],
-            "description": "Cloud Vision did not match this photo to a known mineral label.",
-            "identification_tips": "Retake the photo in better light, or turn the on-device model back on for offline use.",
-        }
-
-    top_label, top_score = ranked[0]
-    alternatives = [
-        {"label": label, "confidence": score}
-        for label, score in ranked[1:5]
-    ]
-    return {
-        "mineral_label": top_label,
-        "confidence": top_score,
-        "alternatives": alternatives,
-        "description": f"Cloud Vision matched this specimen to {top_label.replace('_', ' ')}.",
-        "identification_tips": "Confirm with streak, hardness, and a fresh surface before logging.",
-    }
-
-
 async def analyze_specimen_image(image_bytes: bytes, mime_type: str) -> dict[str, Any]:
     vision_context = await annotate_with_cloud_vision(image_bytes)
     gemini_result = await identify_with_gemini(image_bytes, mime_type, vision_context)
@@ -255,19 +260,6 @@ async def analyze_specimen_image(image_bytes: bytes, mime_type: str) -> dict[str
         "vision_labels": vision_context.get("labels") or [],
         "ocr_text": vision_context.get("ocr_text") or "",
         "execution_mode": "Gemini + Cloud Vision",
-    }
-
-
-async def analyze_specimen_with_cloud_vision(image_bytes: bytes) -> dict[str, Any]:
-    if not settings.GOOGLE_CLOUD_VISION_API_KEY.strip():
-        raise CloudAIConfigError("GOOGLE_CLOUD_VISION_API_KEY is not configured on the backend.")
-    vision_context = await annotate_with_cloud_vision(image_bytes)
-    vision_result = identify_from_vision_labels(vision_context)
-    return {
-        **vision_result,
-        "vision_labels": vision_context.get("labels") or [],
-        "ocr_text": vision_context.get("ocr_text") or "",
-        "execution_mode": "Cloud Vision",
     }
 
 
@@ -286,18 +278,7 @@ async def answer_field_question(question: str) -> str:
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.3},
     }
-    model = settings.GEMINI_MODEL.strip() or "gemini-2.5-flash"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    headers = {
-        "Content-Type": "application/json",
-        "x-goog-api-key": api_key,
-    }
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.post(url, headers=headers, json=payload)
-    if response.status_code >= 400:
-        logger.warning("Gemini assist request failed with status %s", response.status_code)
-        raise RuntimeError("Gemini assistant failed.")
-    body = response.json()
+    body = await _gemini_generate(payload, timeout=30.0)
     candidates = body.get("candidates") or []
     parts = ((((candidates[0] if candidates else {}) or {}).get("content") or {}).get("parts") or [])
     text = "".join(str(part.get("text") or "") for part in parts).strip()
