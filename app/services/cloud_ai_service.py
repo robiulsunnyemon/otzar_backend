@@ -51,11 +51,11 @@ GENERIC_LABELS = {
 
 PRECIOUS_LABELS = {"diamond", "gold", "silver", "platinum", "emerald", "ruby"}
 
-PRIMARY_GEMINI_MODEL = "gemini-3.1-flash-lite-preview"
+PRIMARY_GEMINI_MODEL = "gemini-3-flash-preview"
 
 FALLBACK_GEMINI_MODELS = (
     PRIMARY_GEMINI_MODEL,
-    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite-preview",
     "gemini-flash-lite-latest",
     "gemini-flash-latest",
 )
@@ -380,31 +380,19 @@ async def identify_with_gemini(
     if not api_key:
         raise CloudAIConfigError("GEMINI_API_KEY is not configured on the backend.")
 
-    vision_labels = ", ".join(
-        f"{item['description']} ({item['score']:.2f})"
-        for item in vision_context.get("labels") or []
-    ) or "none"
     ocr_text = vision_context.get("ocr_text") or "none"
     prompt = (
-        "You are a professional field geologist identifying one photographed specimen for OTZAR. "
-        "Name the MAIN object in the photo. "
-        "If the main object is a rock, name the rock, for example kimberlite, basalt, granite, sandstone, or limestone. "
-        "Do not rename a rock after a single crystal sitting on or inside it. "
-        "If the main object is a mineral crystal or ore mineral, name that mineral. "
+        "You are an expert field geologist, mineralogist, and gemologist identifying one photographed specimen for OTZAR. "
+        "Name the MAIN object in the photo from its visible crystal habit, cleavage, luster, fracture, and rock texture—never from color alone. "
+        "If the main object is a rock (for example kimberlite, basalt, granite, sandstone, or limestone), name the rock; do not rename a host rock after a small crystal sitting on or inside it. "
+        "If the main object is a mineral crystal or ore mineral, name that mineral (including rough diamond when adamantine luster, octahedral/dodecahedral habit, stepped growth faces, or trigons are visible—do not default to quartz without hexagonal habit or conchoidal vitreous fracture). "
         "Use a standard geological name in lowercase English. "
         "Online identification is not limited to any on-device model class list. Rocks are valid answers. "
         "Photo identification is not a laboratory assay. "
-        "Set diagnostic_features to true only when visible habit, texture, matrix, or crystal form is diagnostic. "
-        "If diagnostic features are missing, set mineral_label to unknown, diagnostic_features to false, and confidence below 0.70. "
-        "Never assign diamond, gold, silver, or platinum from color alone. "
-        "A yellow crystal is not diamond unless the specimen itself is a crystal with diagnostic diamond habit. "
-        "If the main object is a rock, the description must name the rock. "
-        "Describe any attached crystal by color and shape only. Do not call that crystal diamond in the description. "
+        "Set diagnostic_features to true only when visible habit, texture, luster, cleavage, or crystal form is diagnostic. "
+        "If diagnostic features are missing or the specimen is visually ambiguous, set diagnostic_features to false and confidence below 0.70, and list the top plausible alternatives. "
         "If the photo shows a bottle, plastic, metal tool, food, keyboard, or any non-geological object, return unknown. "
-        "Cloud Vision labels are weak supporting context only. "
-        "Ignore generic Vision labels such as Rock, Crystal, Mineral, Gemstone, Silver, or Gold. "
-        f"Cloud Vision labels: {vision_labels}. "
-        f"OCR text: {ocr_text}. "
+        f"OCR text (if any on label/card): {ocr_text}. "
         "Return JSON with keys: specimen_type, mineral_label, confidence, diagnostic_features, alternatives, description, identification_tips, "
         "chemical_formula, mineral_group, color, mohs_hardness, crystal_system, luster, streak, cleavage, specific_gravity, rarity_tier, economic_value, toxicity. "
         "specimen_type is rock, mineral, or unknown. "
@@ -431,7 +419,7 @@ async def identify_with_gemini(
             "responseMimeType": "application/json",
         },
     }
-    body, model = await _gemini_generate(payload, timeout=25.0)
+    body, model = await _gemini_generate(payload, timeout=40.0)
     parsed = _extract_json_object(_candidate_text(body))
     result = normalize_identification(parsed)
     result["gemini_model"] = model
