@@ -256,9 +256,14 @@ async def _gemini_generate(payload: dict[str, Any], timeout: float) -> tuple[dic
     async with httpx.AsyncClient(timeout=timeout) as client:
         for model in _gemini_models():
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            request_payload = dict(payload)
+            if "generationConfig" in payload and model.startswith("gemini-3"):
+                gen_cfg = dict(payload["generationConfig"])
+                gen_cfg.setdefault("thinkingConfig", {"thinkingLevel": "LOW"})
+                request_payload["generationConfig"] = gen_cfg
             for attempt in range(2):
                 try:
-                    response = await client.post(url, headers=headers, json=payload)
+                    response = await client.post(url, headers=headers, json=request_payload)
                 except httpx.TimeoutException:
                     last_error = f"{model} timed out"
                     logger.warning("Gemini request failed: %s", last_error)
@@ -339,7 +344,7 @@ async def annotate_with_cloud_vision(image_bytes: bytes) -> dict[str, Any]:
         "Content-Type": "application/json",
         "X-Goog-Api-Key": api_key,
     }
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    async with httpx.AsyncClient(timeout=6.0) as client:
         response = await client.post(
             "https://vision.googleapis.com/v1/images:annotate",
             headers=headers,
@@ -419,7 +424,7 @@ async def identify_with_gemini(
             "responseMimeType": "application/json",
         },
     }
-    body, model = await _gemini_generate(payload, timeout=40.0)
+    body, model = await _gemini_generate(payload, timeout=25.0)
     parsed = _extract_json_object(_candidate_text(body))
     result = normalize_identification(parsed)
     result["gemini_model"] = model

@@ -9,6 +9,11 @@ from app.core.config import settings
 from app.core.database import init_db
 from app.api.v1.api import api_router
 
+import helpers.date_helper
+import helpers.file_helper
+import helpers.string_helper
+import helpers.validation_helper
+
 logger = logging.getLogger("otzar_backend")
 
 

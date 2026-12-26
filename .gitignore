@@ -10,13 +10,10 @@ env/
 ENV/
 
 # Secrets
-.env
-.env.*
 !.env.example
 
 # IDE
 .idea/
-.vscode/
 *.swp
 *.swo
 .DS_Store
@@ -36,3 +33,5 @@ coverage.xml
 *.sqlite
 *.sqlite3
 *.log
+config.bat
+node_modules
