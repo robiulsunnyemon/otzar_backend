@@ -12,8 +12,11 @@ from app.core.database import get_session
 from app.services.model_runtime_service import get_is_model_active, set_is_model_active
 from app.services.cloud_ai_service import (
     CloudAIConfigError,
+    PRIMARY_GEMINI_MODEL,
     analyze_specimen_image,
     answer_field_question,
+    detect_image_mime,
+    public_ai_error,
 )
 
 logger = logging.getLogger("ai_model_service")
@@ -102,7 +105,7 @@ async def get_engine_status(session: AsyncSession = Depends(get_session)):
         "data": {
             "geminiConfigured": bool(settings.GEMINI_API_KEY.strip()),
             "visionConfigured": bool(settings.GOOGLE_CLOUD_VISION_API_KEY.strip()),
-            "geminiModel": settings.GEMINI_MODEL.strip() or "gemini-2.5-flash",
+            "geminiModel": PRIMARY_GEMINI_MODEL,
             "isModelActive": is_active,
             "onlineEngine": "gemini_cloud_vision",
             "offlineEngine": "tflite" if is_active else "unavailable",
@@ -271,7 +274,7 @@ async def analyze_specimen(
             detail="Image is too large for online analysis.",
         )
 
-    mime_type = content_type if content_type in {"image/jpeg", "image/png", "image/webp"} else "image/jpeg"
+    mime_type = detect_image_mime(image_bytes, content_type)
     try:
         result = await analyze_specimen_image(image_bytes, mime_type)
     except CloudAIConfigError as exc:
@@ -283,7 +286,7 @@ async def analyze_specimen(
         logger.warning("Online specimen analysis failed for user %s: %s", current_user.id, exc)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Online specimen analysis failed.",
+            detail=public_ai_error(exc),
         ) from exc
 
     return {"status": "success", "data": result}
@@ -309,7 +312,7 @@ async def assist_field_question(
         logger.warning("Field assistant failed for user %s: %s", current_user.id, exc)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Field assistant is unavailable.",
+            detail=public_ai_error(exc),
         ) from exc
     return {"status": "success", "data": {"answer": answer}}
 

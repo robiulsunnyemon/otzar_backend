@@ -2,7 +2,7 @@
 
 FastAPI backend for the OTZAR Flutter app.
 
-Phase 1 identifies specimens online. Cloud Vision supplies labels and OCR. Gemini names the mineral from the photo and that Vision context. The on-device TFLite model stays off until phase 2. API keys stay in server environment variables and are never shipped in the Flutter app.
+Phase 1 identifies specimens online. Cloud Vision supplies labels and OCR. Gemini names the rock or mineral from the photo and that Vision context. Online identification is not limited to the on-device TFLite class list. The on-device TFLite model stays off until phase 2. API keys stay in server environment variables and are never shipped in the Flutter app.
 
 ## Online analysis
 
@@ -17,7 +17,7 @@ Phase 1 identifies specimens online. Cloud Vision supplies labels and OCR. Gemin
 | POST | `/api/v1/ai/publish-model-files` | Bearer token | Publish a new TFLite model |
 | GET | `/health` | Public | Health check |
 
-The on-device TFLite model is never used for online scans. Cloud Vision does not name the mineral by itself.
+The on-device TFLite model is never used for online scans. Cloud Vision does not name the specimen by itself. If the photo is not diagnostic, the API returns `unknown` or a confidence below 70% instead of a guessed gemstone. If the configured Gemini model is out of quota or overloaded, the backend retries and then falls back to another available Gemini model.
 
 - Phase 1 default: `isModelActive=false`. Online scans use Gemini + Cloud Vision. Offline scans wait for phase 2.
 - `isModelActive=true`: offline scans may use TFLite. Online scans still use Gemini + Cloud Vision.
@@ -35,7 +35,7 @@ Copy `.env.example` to `.env` for local runs, or set the same names in Coolify:
 
 ```env
 GEMINI_API_KEY=
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-4-hydrogen
 GOOGLE_CLOUD_VISION_API_KEY=
 AI_MAX_IMAGE_BYTES=4194304
 ```
