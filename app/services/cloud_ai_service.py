@@ -51,13 +51,13 @@ GENERIC_LABELS = {
 
 PRECIOUS_LABELS = {"diamond", "gold", "silver", "platinum", "emerald", "ruby"}
 
-PRIMARY_GEMINI_MODEL = "gemini-flash-latest"
+PRIMARY_GEMINI_MODEL = "gemini-3.1-flash-lite-preview"
 
 FALLBACK_GEMINI_MODELS = (
     PRIMARY_GEMINI_MODEL,
     "gemini-3-flash-preview",
-    "gemini-pro-latest",
     "gemini-flash-lite-latest",
+    "gemini-flash-latest",
 )
 
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
@@ -259,12 +259,9 @@ async def _gemini_generate(payload: dict[str, Any], timeout: float) -> tuple[dic
             for attempt in range(2):
                 try:
                     response = await client.post(url, headers=headers, json=payload)
-                except httpx.TimeoutException as exc:
+                except httpx.TimeoutException:
                     last_error = f"{model} timed out"
                     logger.warning("Gemini request failed: %s", last_error)
-                    if attempt == 0:
-                        await asyncio.sleep(1.0)
-                        continue
                     break
                 except httpx.HTTPError as exc:
                     last_error = f"{model} request error: {exc.__class__.__name__}"
@@ -434,7 +431,7 @@ async def identify_with_gemini(
             "responseMimeType": "application/json",
         },
     }
-    body, model = await _gemini_generate(payload, timeout=70.0)
+    body, model = await _gemini_generate(payload, timeout=25.0)
     parsed = _extract_json_object(_candidate_text(body))
     result = normalize_identification(parsed)
     result["gemini_model"] = model
