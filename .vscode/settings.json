@@ -1,8 +1,0 @@
-{
-  "task.allowAutomaticTasks": "off",
-  "python.defaultInterpreterPath": ".venv\\Scripts\\python.exe",
-  "editor.formatOnSave": true,
-  "[python]": {
-    "editor.defaultFormatter": "ms-python.black-formatter"
-  }
-}
